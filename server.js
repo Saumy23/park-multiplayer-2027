@@ -42,6 +42,8 @@ function state(r) {
     people: r.users.map((u) => ({
       ...u.avatar,
       online: !!u.id,
+      talking: !!u.talking,
+      seated: !!u.seated,
       ready: !!u.avatar,
     })),
     mode: r.mode,
@@ -158,7 +160,21 @@ io.on('connection', (s) => {
     }
     io.to(r.code).emit('photo', { index: a.index, ...r.photos[a.index] })
   })
+  // Relay only live, short mono buffers between the two opted-in seats.
+  s.on('mic', (active) => {
+    if (!u?.avatar || !r.code.startsWith('pair:')) return
+    u.talking = active === true && online(r)
+    sync(r)
+  })
+  s.on('speech', (packet) => {
+    if (!u?.talking || !Buffer.isBuffer(packet) || packet.length !== 1280)
+      return
+    const partner = r.users[1 - i]
+    if (partner?.id && partner.talking)
+      s.to(partner.id).volatile.emit('speech', packet)
+  })
   s.on('move', (v) => {
+    if (u?.seated) return
     if (
       !u?.avatar ||
       !Number.isFinite(v?.x) ||
@@ -179,6 +195,25 @@ io.on('connection', (s) => {
       if (r.mode || r.ask >= 0) release(r)
       return
     }
+    if (a === 'Cinema' && !r.mode && r.code.startsWith('pair:')) {
+      u.seated = !u.seated
+      u.v = null
+      u.p = {
+        x: i ? 0.58 : -0.58,
+        z: u.seated ? -5.6 : -4.6,
+        a: Math.PI,
+        speed: 0,
+      }
+      return sync(r)
+    }
+    if (
+      r.users.some((p) => p.seated) &&
+      (a === 'Hold' ||
+        a === 'Hug' ||
+        a.startsWith('Ride') ||
+        styles.includes(a))
+    )
+      return s.emit('notice', 'Stand up from the cinema first.')
     if (
       r.mode &&
       r.mode !== 'Hold' &&
@@ -229,6 +264,8 @@ io.on('connection', (s) => {
     clearInterval(timer)
     if (!u || u.id !== s.id) return
     u.id = null
+    u.seated = false
+    r.users.forEach((p) => (p.talking = false))
     r.last = Date.now()
     release(r)
   })
