@@ -43,7 +43,7 @@ export function updateShow(g, action, t) {
     return
   }
   if (action === 'next' || action === 'prev')
-    g.step = Math.floor(step) + (action === 'next' ? 1 : -1)
+    g.step = (g.paused ? step : Math.floor(step)) + (action === 'next' ? 1 : -1)
   else if (action === 'speed') {
     g.step = step
     g.interval = g.interval === 1000 ? 1500 : g.interval === 1500 ? 3000 : 1000
