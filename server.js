@@ -72,14 +72,26 @@ io.on('connection', (s) => {
   })
   s.on('enter', (data, ack) => {
     if (r || !data || typeof ack !== 'function') return
-    let key = str(data.code, 6).toUpperCase()
-    if (!key) {
+    const direct =
+      typeof data.park === 'string' && /^[a-f0-9]{64}$/.test(data.park)
+    if (data.park && (!direct || ![0, 1].includes(data.seat)))
+      return ack({ error: 'Invalid invite.' })
+    let key = direct ? 'pair:' + data.park : str(data.code, 6).toUpperCase()
+    if (!key || (direct && !rooms.has(key))) {
       if (rooms.size >= 200) return ack({ error: 'Park busy. Try later.' })
-      do key = code()
-      while (rooms.has(key))
+      if (!direct) {
+        do key = code()
+        while (rooms.has(key))
+      }
       rooms.set(key, {
         code: key,
-        users: [],
+        users: direct
+          ? [0, 1].map((n) => ({
+              token: randomUUID(),
+              cool: {},
+              p: { x: n * 1.15, z: 15, a: Math.PI, speed: 0 },
+            }))
+          : [],
         photos: [],
         mode: '',
         ask: -1,
@@ -89,7 +101,13 @@ io.on('connection', (s) => {
     }
     const room = rooms.get(key)
     if (!room) return ack({ error: 'Room expired or code incorrect.' })
-    let user = room.users.find((a) => a.token === data.token)
+    let user = direct
+      ? room.users[data.seat]
+      : room.users.find((a) => a.token === data.token)
+    if (direct && user.id && user.token !== data.token)
+      return ack({
+        error: 'That avatar is already here. Pick the other portrait.',
+      })
     if (!user) {
       if (room.users.length >= 2)
         return ack({ error: 'This park already has two guests.' })
@@ -101,6 +119,7 @@ io.on('connection', (s) => {
       room.users.push(user)
     }
     if (user.id) io.sockets.sockets.get(user.id)?.disconnect(true)
+    if (direct && user.token !== data.token) user.token = randomUUID()
     r = room
     u = user
     i = r.users.indexOf(u)
@@ -124,6 +143,7 @@ io.on('connection', (s) => {
   })
   s.on('photo', (a) => {
     if (
+      r?.code.startsWith('pair:') ||
       i !== 0 ||
       !a ||
       !Number.isInteger(a.index) ||
@@ -188,7 +208,7 @@ io.on('connection', (s) => {
       r.end = t + 20000
       return sync(r)
     }
-    if (!actions.includes(a) || t < u.cool[a]) return
+    if ((!actions.includes(a) && a !== 'Memories') || t < u.cool[a]) return
     if (a === 'Hug') {
       if (!both || dist(u.p, other.p) > 3 || (r.mode && r.mode !== 'Hold'))
         return s.emit('notice', 'Come closer for a hug 💕')
