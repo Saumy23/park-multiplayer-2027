@@ -1,3 +1,4 @@
+import { slide, inside, atSofa, house, updateShow } from './gallery.js'
 import express from 'express'
 import { createServer } from 'node:http'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -10,6 +11,7 @@ const io = new Server(http, {
   cors: { origin: process.env.CLIENT_ORIGIN?.split(',') || true },
   maxHttpBufferSize: 350000,
 })
+app.get('/gallery-version', (_, res) => res.json({ version: 1 }))
 app.get('/health', (_, res) => res.send('ok'))
 if (process.argv.includes('--dev')) {
   const vite = await import('vite')
@@ -39,6 +41,7 @@ const online = (r) =>
 function state(r) {
   return {
     code: r.code,
+    show: r.show,
     people: r.users.map((u) => ({
       ...u.avatar,
       online: !!u.id,
@@ -95,6 +98,18 @@ io.on('connection', (s) => {
             }))
           : [],
         photos: [],
+        show: {
+          anchor: Date.now(),
+          step: 0,
+          interval:
+            Number.isInteger(data.interval) &&
+            data.interval >= 500 &&
+            data.interval <= 10000
+              ? data.interval
+              : 1200,
+          paused: false,
+          wish: 0,
+        },
         mode: '',
         ask: -1,
         end: 0,
@@ -130,6 +145,35 @@ io.on('connection', (s) => {
     ack({ token: u.token, i, ...state(r) })
     s.emit('album', r.photos)
     sync(r)
+  })
+  s.on('clock', (ack) => {
+    if (u && typeof ack === 'function') ack(Date.now())
+  })
+  s.on('gallery', (action) => {
+    if (!u?.avatar || !inside(u.p)) return
+    if (action === 'sit') {
+      if (
+        !online(r) ||
+        !r.users.every((b) => atSofa(b.p) && !b.seated) ||
+        (r.mode && r.mode !== 'Hold')
+      )
+        return
+      r.mode = 'Sofa'
+      r.ask = -1
+      r.end = 0
+      r.users.forEach((b, n) => {
+        b.v = null
+        b.p = { x: house.x + (n ? 0.49 : -0.49), z: house.sofa, a: 0, speed: 0 }
+      })
+      return sync(r)
+    }
+    if (!['pause', 'play', 'next', 'prev', 'speed', 'wish'].includes(action))
+      return
+    const t = Date.now()
+    if (t < u.cool.gallery) return
+    u.cool.gallery = t + 130
+    updateShow(r.show, action, t)
+    io.to(r.code).emit('gallery', r.show)
   })
   s.on('avatar', (a) => {
     if (!u || !a || !str(a.name, 18) || u.avatar) return
@@ -192,6 +236,7 @@ io.on('connection', (s) => {
       other = r.users[1 - i],
       both = online(r)
     if (a === 'Release') {
+      if (r.mode === 'Sofa') r.users.forEach((b) => (b.p.z = house.sofa + 1.28))
       if (r.mode || r.ask >= 0) release(r)
       return
     }
@@ -270,7 +315,7 @@ io.on('connection', (s) => {
     release(r)
   })
 })
-const clamp = (x) => Math.max(-18, Math.min(18, x))
+
 setInterval(() => {
   const t = Date.now()
   for (const r of rooms.values()) {
@@ -295,18 +340,17 @@ setInterval(() => {
         return
       p.speed = Math.hypot(v.x, v.z)
       if (p.speed > 0.05) p.a = Math.atan2(v.x, v.z)
-      p.x = clamp(p.x + v.x * 0.05)
-      p.z = clamp(p.z + v.z * 0.05)
+      slide(p, p.x + v.x * 0.05, p.z + v.z * 0.05)
     })
     if (r.mode === 'Hold') {
       const j = Math.max(0, leader),
         p = ps[j],
         d = j ? -0.95 : 0.95
-      Object.assign(ps[1 - j], {
-        ...p,
-        x: p.x + d * Math.cos(p.a),
-        z: p.z - d * Math.sin(p.a),
-      })
+      const partner = ps[1 - j]
+      slide(partner, p.x + d * Math.cos(p.a), p.z - d * Math.sin(p.a))
+      partner.a = p.a
+      partner.speed = p.speed
+      if (dist(partner, p) > 1.6) release(r)
     }
     io.to(r.code).volatile.emit('positions', ps)
   }
